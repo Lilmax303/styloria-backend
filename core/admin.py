@@ -109,7 +109,7 @@ class ServiceProviderAdmin(admin.ModelAdmin):
         "verification_reviewed_by",
     )
 
-    actions = ["approve_kyc", "reject_kyc"]
+    actions = ["approve_kyc", "reject_kyc", "resend_kyc_notification"]
 
     def bio_preview(self, obj):
         bio = (obj.bio or "").strip()
@@ -163,6 +163,55 @@ class ServiceProviderAdmin(admin.ModelAdmin):
         self.message_user(request, f"Rejected {count} provider(s). {email_sent} email(s) sent.")
 
     reject_kyc.short_description = "Reject selected KYC submissions"
+
+
+    @admin.action(
+        description="Resend current KYC approval/rejection email",
+        permissions=["change"],
+    )
+    def resend_kyc_notification(self, request, queryset):
+        sent = 0
+        failed = 0
+        skipped = 0
+
+        providers = queryset.select_related("user")
+
+        for provider in providers:
+            if provider.verification_status == "approved":
+                send_function = send_kyc_approved_email
+            elif provider.verification_status == "rejected":
+                send_function = send_kyc_rejected_email
+            else:
+                skipped += 1
+                continue
+
+            try:
+                if send_function(provider):
+                    sent += 1
+                else:
+                    failed += 1
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).exception(
+                    "KYC notification resend failed for provider %s",
+                    provider.pk,
+                )
+                failed += 1
+
+        self.message_user(
+            request,
+            (
+                f"KYC notifications: {sent} send(s) succeeded, "
+                f"{failed} failed, {skipped} skipped "
+                "(only approved/rejected providers are eligible)."
+            ),
+            level=(
+                admin_messages.WARNING
+                if failed
+                else admin_messages.INFO
+            ),
+        )
 
     def save_model(self, request, obj, form, change):
         """Send email when verification status changes via the change form."""

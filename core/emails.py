@@ -7,45 +7,64 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 
-def _send_html_email(to_email: str, subject: str, html_content: str, plain_content: str) -> bool:
+def _send_html_email(
+    to_email: str,
+    subject: str,
+    html_content: str,
+    plain_content: str,
+) -> bool:
     """
-    Send HTML email via SendGrid HTTP API.
-    Falls back gracefully if SendGrid is not configured.
+    Send notification email through the existing Gmail API helper.
+
+    Returns True when the helper reports success.
+    Returns False for missing configuration or a sending failure.
     """
-    try:
-        from sendgrid import SendGridAPIClient
-        from sendgrid.helpers.mail import Mail, Email, To, Content
-        
-        api_key = os.environ.get('SENDGRID_API_KEY')
-        if not api_key:
-            logger.error("SENDGRID_API_KEY not set - cannot send email")
-            return False
-        
-        from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@styloria.app')
-        
-        sg = SendGridAPIClient(api_key)
-        
-        mail = Mail(
-            from_email=Email(from_email),
-            to_emails=To(to_email),
-            subject=subject,
-        )
-        
-        # Add plain text content
-        mail.add_content(Content("text/plain", plain_content))
-        # Add HTML content
-        mail.add_content(Content("text/html", html_content))
-        
-        response = sg.send(mail)
-        
-        logger.info(f"Email sent to {to_email}, status: {response.status_code}")
-        return response.status_code in [200, 201, 202]
-        
-    except ImportError:
-        logger.error("SendGrid package not installed. Run: pip install sendgrid")
+    recipient = (to_email or "").strip()
+
+    if not recipient:
+        logger.warning("Cannot send notification email: recipient is missing")
         return False
-    except Exception as e:
-        logger.error(f"Failed to send email to {to_email}: {e}")
+
+    required_settings = (
+        "GMAIL_CLIENT_ID",
+        "GMAIL_CLIENT_SECRET",
+        "GMAIL_REFRESH_TOKEN",
+        "DEFAULT_FROM_EMAIL",
+    )
+
+    missing_settings = [
+        name
+        for name in required_settings
+        if not str(getattr(settings, name, "") or "").strip()
+    ]
+
+    if missing_settings:
+        logger.error(
+            "Cannot send notification email: missing configuration: %s",
+            ", ".join(missing_settings),
+        )
+        return False
+
+    try:
+        from core.utils.ms_graph_mail import send_email_with_fallback
+
+        result = send_email_with_fallback(
+            to_email=recipient,
+            subject=subject,
+            body_text=plain_content,
+            html_message=html_content,
+            fail_silently=True,
+        )
+
+        if result:
+            logger.info("Gmail notification send completed successfully")
+            return True
+
+        logger.error("Gmail notification helper reported a sending failure")
+        return False
+
+    except Exception:
+        logger.exception("Unexpected error sending Gmail notification")
         return False
 
 
